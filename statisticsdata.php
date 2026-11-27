@@ -73,8 +73,10 @@ class StatisticsData
         } else {
             $obDateCur = new DateTime();
             $obDateStart = new DateTime($filter['dateStart']);
-            $diffMonth = $obDateCur->diff($obDateStart)->m;
-            if ($diffMonth > 3) {
+            $diff = $obDateCur->diff($obDateStart);
+            $diffMonth = ($diff->y * 12) + $diff->m;
+
+            if ($diff->invert === 1 && $diffMonth > 3) {
                 $filter['dateStart'] = date('d.m.Y', mktime(0, 0, 0, (int)date('m') - 3, 1));
                 $dateWarning = 'Начало периода выгрузки было изменено на ' . $filter['dateStart'] . ', т.к. Начало периода не должно быть более 3 месяцев от текущей даты!';
             }
@@ -199,11 +201,11 @@ class StatisticsData
         $filter = $arData['arFilter'] ?? [];
         $arOut = [];
         $arTmpOutObj = [
-            'obj' => '',
+            'obj'    => '',
             'reclam' => [
-                'cian' => 0,
-                'avito' => 0,
-                'yandex' => 0,
+                'cian'     => 0,
+                'avito'    => 0,
+                'yandex'   => 0,
                 'yandex3d' => 0,
                 'domclick' => 0,
             ],
@@ -217,9 +219,10 @@ class StatisticsData
         if (!empty($filter['dateStart'])) {
             $obDateCur = new DateTime();
             $obDateStart = new DateTime($filter['dateStart']);
-            $diffMonth = $obDateCur->diff($obDateStart)->m;
+            $diff = $obDateCur->diff($obDateStart);
+            $diffMonth = ($diff->y * 12) + $diff->m;
 
-            if ($diffMonth > 3) {
+            if ($diff->invert === 1 && $diffMonth > 3) {
                 $arOut['dateWarning'] = 'Начало периода выгрузки было изменено на ' . $this->dateStart . ', т.к. Начало периода не должно быть более 3 месяцев от текущей даты!';
             } else {
                 $this->dateStart = $filter['dateStart'];
@@ -251,163 +254,187 @@ class StatisticsData
 
             while ($arObj = $rsObj->Fetch()) {
                 $arOutObj = $arTmpOutObj;
-                $arAddr = json_decode($arObj['PROPERTY_ADRES_MAP_ASOFT_VALUE'], true);
-                unset($arAddr['country']);
-                $str_addr = (!empty($arAddr) && is_array($arAddr)) ? implode(', ', $arAddr) : '';
-                $arOutObj['obj'] = $arSection[$arObj['IBLOCK_SECTION_ID']] . '(' . $arObj['ID'] . ') - ' . $str_addr;
-                foreach ($arData[$arObj['ID']] as $krec => $vrec) {
-                    $arCountPrice = [];
-                    $krecprice = false;
-                    $rec_price = false;
+                $arAddr = json_decode((string)$arObj['PROPERTY_ADRES_MAP_ASOFT_VALUE'], true);
+
+                if (is_array($arAddr)) {
+                    unset($arAddr['country']);
+                    $strAddr = implode(', ', $arAddr);
+                } else {
+                    $strAddr = '';
+                }
+
+                $arOutObj['obj'] = ($arSection[$arObj['IBLOCK_SECTION_ID']] ?? '') . '(' . $arObj['ID'] . ') - ' . $strAddr;
+
+                foreach ($arDbData[$arObj['ID']] as $krec => $vrec) {
+                    $arCountPrice = $this->countPrice($vrec);
+                    if (!$arCountPrice) {
+                        continue;
+                    }
+
+                    $platform = null;
                     if (str_contains($krec, 'CIAN')) {
-                        $arCountPrice = countPrice($arData[$arObj['ID']][$krec]);
-                        foreach ($arCountPrice as $krecprice => $rec_price) {
-                            if (str_contains($krecprice, 'price')) {
-                                $arOutObj['reclam']['cian'] += (int)$arCountPrice[$krecprice];
-                            }
-                        }
+                        $platform = 'cian';
+                    } elseif (str_contains($krec, 'AVITO')) {
+                        $platform = 'avito';
+                    } elseif (str_contains($krec, 'YANDEX3D')) {
+                        $platform = 'yandex3d';
+                    } elseif (str_contains($krec, 'YANDEX')) {
+                        $platform = 'yandex';
+                    } elseif (str_contains($krec, 'DK')) {
+                        $platform = 'domclick';
                     }
-                    if (str_contains($krec, 'AVITO')) {
-                        $arCountPrice = countPrice($arData[$arObj['ID']][$krec]);
-                        foreach ($arCountPrice as $krecprice => $rec_price) {
+
+                    if ($platform !== null) {
+                        foreach ($arCountPrice as $krecprice => $recPrice) {
                             if (str_contains($krecprice, 'price')) {
-                                $arOutObj['reclam']['avito'] += (int)$arCountPrice[$krecprice];
-                            }
-                        }
-                    }
-                    if (str_contains($krec, 'YANDEX') && !str_contains($krec, 'YANDEX3D')) {
-                        $arCountPrice = countPrice($arData[$arObj['ID']][$krec]);
-                        foreach ($arCountPrice as $krecprice => $rec_price) {
-                            if (str_contains($krecprice, 'price')) {
-                                $arOutObj['reclam']['yandex'] += (int)$arCountPrice[$krecprice];
-                            }
-                        }
-                    }
-                    if (str_contains($krec, 'YANDEX3D')) {
-                        $arCountPrice = countPrice($arData[$arObj['ID']][$krec]);
-                        foreach ($arCountPrice as $krecprice => $rec_price) {
-                            if (str_contains($krecprice, 'price')) {
-                                $arOutObj['reclam']['yandex3d'] += (int)$arCountPrice[$krecprice];
-                            }
-                        }
-                    }
-                    if (str_contains($krec, 'DK')) {
-                        $arCountPrice = countPrice($arData[$arObj['ID']][$krec]);
-                        foreach ($arCountPrice as $krecprice => $rec_price) {
-                            if (str_contains($krecprice, 'price')) {
-                                $arOutObj['reclam']['domclick'] += (int)$arCountPrice[$krecprice];
+                                $arOutObj['reclam'][$platform] += (int)$recPrice;
                             }
                         }
                     }
                 }
-                if ($arOutObj['reclam']['cian'] > 0 || $arOutObj['reclam']['avito'] > 0
-                    || $arOutObj['reclam']['yandex'] > 0 || $arOutObj['reclam']['yandex3d'] > 0
-                    || $arOutObj['reclam']['domclick'] > 0) {
+
+                if (array_sum($arOutObj['reclam']) > 0) {
                     $arOut[] = $arOutObj;
                 }
             }
         }
+
         return $arOut;
+    }
+
+    /** Очищаем директорию от старых файлов выгрузки */
+    private function cleanOutDirectory(string $fullPath): void
+    {
+        $dir = new Directory($fullPath);
+        if ($dir->isExists()) {
+            foreach ($dir->getChildren() as $file) {
+                $file->delete();
+            }
+        }
+    }
+
+    /** Получаем карту разделов инфоблока [ID => NAME] */
+    private function getSectionsMap(): array
+    {
+        $arSection = [];
+        $rsSect = SectionTable::getList(['select' => ['ID', 'NAME']]);
+        while ($arSect = $rsSect->fetch()) {
+            $arSection[$arSect['ID']] = $arSect['NAME'];
+        }
+        return $arSection;
     }
 
     /** Ищем номер строки, в которой присутствует ид объекта */
     private function searchCellKey($id)
     {
-        global $arCell;
-
-        foreach ($arCell as $row => $cell) {
-            if (array_search($id, $cell))
+        foreach ($this->arCell as $row => $cell) {
+            if (array_search($id, $cell) !== false) {
                 return $row;
+            }
         }
         return false;
     }
 
-    /** заполняем ячейки строки расчетами */
-    private function statisticPrice($row, $data)
+    /** Заполняем ячейки строки расчетами */
+    private function statisticPrice(int $row, array $data): bool
     {
-        global $arCollReclam, $arCell;
-
-        $price_all = 0;
+        $priceAll = 0;
         $countData = 0;
+
         foreach ($data as $index => $datum) {
-            if ($arCountPrice = countPrice($datum)) {
-                $arCell[$row][$arCollReclam[$index][0]] = $arCountPrice['count'];
-                $arCell[$row][$arCollReclam[$index][1]] = $arCountPrice['price'];
-                if ($index == 'OBJ_CIAN_TOP') {
-                    if ($arCountPrice['cian-color-count'] > 0)
-                        $arCell[$row][$arCollReclam['CIAN_COLOR'][0]] += $arCountPrice['cian-color-count'];
-                    if ($arCountPrice['cian-color-price'] > 0)
-                        $arCell[$row][$arCollReclam['CIAN_COLOR'][1]] += $arCountPrice['cian-color-price'];
-                    if ($arCountPrice['cian-auction-count'] > 0)
-                        $arCell[$row][$arCollReclam['CIAN_AUCTION'][0]] += $arCountPrice['cian-auction-count'];
-                    if ($arCountPrice['cian-auction-price'] > 0)
-                        $arCell[$row][$arCollReclam['CIAN_AUCTION'][1]] += $arCountPrice['cian-auction-price'];
+            if (!isset($this->arCollReclam[$index])) {
+                continue;
+            }
+
+            $arCountPrice = $this->countPrice($datum);
+            if ($arCountPrice) {
+                $this->arCell[$row][$this->arCollReclam[$index][0]] = $arCountPrice['count'];
+                $this->arCell[$row][$this->arCollReclam[$index][1]] = $arCountPrice['price'];
+
+                if ($index === 'OBJ_CIAN_TOP') {
+                    if ($arCountPrice['cian-color-count'] > 0 && isset($this->arCollReclam['CIAN_COLOR'])) {
+                        $this->arCell[$row][$this->arCollReclam['CIAN_COLOR'][0]] += $arCountPrice['cian-color-count'];
+                    }
+                    if ($arCountPrice['cian-color-price'] > 0 && isset($this->arCollReclam['CIAN_COLOR'])) {
+                        $this->arCell[$row][$this->arCollReclam['CIAN_COLOR'][1]] += $arCountPrice['cian-color-price'];
+                    }
+                    if ($arCountPrice['cian-auction-count'] > 0) {
+                        $this->arCell[$row][$this->arCollReclam['CIAN_AUCTION'][0]] = ($this->arCell[$row][$this->arCollReclam['CIAN_AUCTION'][0]] ?? 0) + $arCountPrice['cian-auction-count'];
+                    }
+                    if ($arCountPrice['cian-auction-price'] > 0) {
+                        $this->arCell[$row][$this->arCollReclam['CIAN_AUCTION'][1]] = ($this->arCell[$row][$this->arCollReclam['CIAN_AUCTION'][1]] ?? 0) + $arCountPrice['cian-auction-price'];
+                    }
                 }
-                $price_all += $arCountPrice['price'] + $arCountPrice['cian-color-price'] + $arCountPrice['cian-auction-price'];
+
+                $priceAll += $arCountPrice['price'] + $arCountPrice['cian-color-price'] + $arCountPrice['cian-auction-price'];
                 $countData++;
             } else {
-                $arCell[$row][$arCollReclam[$index][0]] = '';
-                $arCell[$row][$arCollReclam[$index][1]] = '';
+                $this->arCell[$row][$this->arCollReclam[$index][0]] = '';
+                $this->arCell[$row][$this->arCollReclam[$index][1]] = '';
             }
         }
 
         if ($countData > 0) {
-            $arCell[$row][$arCollReclam['ALL'][0]] = $price_all; // всего к оплате
+            $this->arCell[$row][$this->arCollReclam['ALL'][0]] = $priceAll; // всего к оплате
             return true;
-        } else {
-            return false;
         }
+
+        return false;
     }
 
-    /** количество размещений и сумма */
-    private function countPrice($datum = [])
+    /** Количество размещений и сумма */
+    private function countPrice($datum = '')
     {
-
         $out = [
-            'count' => '0',
-            'price' => '0',
-            'cian-color-count' => '0',
-            'cian-color-price' => '0',
-            'cian-auction-count' => '0',
-            'cian-auction-price' => '0'
+            'count'              => 0,
+            'price'              => 0,
+            'cian-color-count'   => 0,
+            'cian-color-price'   => 0,
+            'cian-auction-count' => 0,
+            'cian-auction-price' => 0,
         ];
-        if (!empty($datum)) {
+
+        $countDate = 0;
+
+        if (!empty($datum) && is_string($datum)) {
             $arAll = explode(',', $datum);
-            $countDate = 0;
             foreach ($arAll as $str) {
                 $arStr = explode(':', $str);
-                if (compareDate($arStr[0])) {
+                if (!empty($arStr[0]) && $this->compareDate($arStr[0])) {
                     $out['count'] += 1;
-                    $out['price'] += $arStr[1];
-                    if ($arStr[2] > 0) {
+                    $out['price'] += (float)($arStr[1] ?? 0);
+
+                    $colorPrice = (float)($arStr[2] ?? 0);
+                    if ($colorPrice > 0) {
                         $out['cian-color-count'] += 1;
-                        $out['cian-color-price'] += $arStr[2];
+                        $out['cian-color-price'] += $colorPrice;
                     }
-                    if ($arStr[3] > 0) {
+
+                    $auctionPrice = (float)($arStr[3] ?? 0);
+                    if ($auctionPrice > 0) {
                         $out['cian-auction-count'] += 1;
-                        $out['cian-auction-price'] += $arStr[3];
+                        $out['cian-auction-price'] += $auctionPrice;
                     }
                     $countDate++;
                 }
             }
         }
 
-        if ($countDate > 0)
-            return $out;
-        else
-            return false;
+        return $countDate > 0 ? $out : false;
     }
 
-    /** сравниваем дату рекламы с диапозоном заданных в фильтре дат */
-    private function compareDate($date = false)
+    /** Сравниваем дату рекламы с диапазоном заданных в фильтре дат */
+    private function compareDate($date = false): bool
     {
-        global $date_start, $date_end;
-
-        $date = strtotime($date);
-        if ($date) {
-            if ($date >= strtotime($date_start) && $date <= strtotime($date_end))
-                return true;
+        if (!$date) {
+            return false;
         }
+
+        $timestamp = strtotime((string)$date);
+        if ($timestamp) {
+            return $timestamp >= strtotime($this->dateStart) && $timestamp <= strtotime($this->dateEnd);
+        }
+
         return false;
     }
 }
