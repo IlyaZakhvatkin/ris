@@ -116,7 +116,7 @@ class vueStatistics extends CBitrixComponent implements Controllerable
     private function getExcel(array $arData = [])
     {
         if (!Loader::includeModule('gorobmen.balance')) {
-            return ['status' => 'error', 'message' => 'Module gorobmen.balance not found'];
+            return ['error' => 'Module gorobmen.balance not found'];
         }
 
         try {
@@ -128,7 +128,10 @@ class vueStatistics extends CBitrixComponent implements Controllerable
             }
 
             if (!empty($result['link'])) {
-                return ['link' => $result['link']];
+                return [
+                    'link'        => $result['link'],
+                    'dateWarning' => $result['dateWarning'] ?? false,
+                ];
             }
         } catch (\Throwable $e) {
             return ['error' => $e->getMessage()];
@@ -140,14 +143,17 @@ class vueStatistics extends CBitrixComponent implements Controllerable
     private function getDataChart(array $arData = [])
     {
         if (!Loader::includeModule('gorobmen.balance')) {
-            return ['status' => 'error', 'message' => 'Module gorobmen.balance not found'];
+            return false;
         }
 
-        $service = new StatisticsData();
-        $result = $service->getDataChart($arData);
+        try {
+            $service = new StatisticsData();
+            $result = $service->getDataChart($arData);
 
-        // Если вызывающий код ожидает JSON-строку, как раньше после HttpClient:
-        return !empty($result) ? $result : false;
+            return !empty($result) ? $result : false;
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /** Определяем роль текущего пользователя */
