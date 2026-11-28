@@ -5,7 +5,6 @@ use Bitrix\Main\Engine\Contract\Controllerable;
 use Bitrix\Main\Engine\ActionFilter;
 use Bitrix\Main\Loader;
 use Bitrix\Main\UserTable;
-use Bitrix\Main\Web\HttpClient;
 use Gorobmen\Balance\Services\StatisticsData;
 
 class vueStatistics extends CBitrixComponent implements Controllerable
@@ -64,9 +63,9 @@ class vueStatistics extends CBitrixComponent implements Controllerable
         global $USER;
         if (!empty($arData['type'])) {
             $arData['arFilter'] = [
-                'dateStart' => date('d.m.Y', strtotime($arData['start'])),
-                'dateEnd' => date('d.m.Y', strtotime($arData['end'])),
-                'OBJ_ID' => $arData['objId'],
+                'dateStart' => !empty($arData['start']) ? date('d.m.Y', strtotime($arData['start'])) : '',
+                'dateEnd'   => !empty($arData['end']) ? date('d.m.Y', strtotime($arData['end'])) : '',
+                'OBJ_ID'    => $arData['objId'] ?? '',
             ];
             if (!empty($arData['realtorId'])) {
                 $role = $this->getRole($arData['realtorId']);
@@ -102,10 +101,11 @@ class vueStatistics extends CBitrixComponent implements Controllerable
             }
             if ($arData['type'] == 'chart') {
                 $arData['outChart'] = 'Y';
-                if ($chart = $this->getDataChart($arData)) {
+                $chart = $this->getDataChart($arData);
+                if ($chart !== false) {
                     return ['status' => 'ok', 'type' => $arData['type'], 'chart' => $chart];
                 } else {
-                    return ['status' => 'error', 'message' => 'Ошибка при выгрузки данных для диаграммы'];
+                    return ['status' => 'error', 'message' => 'Ошибка при выгрузке данных для диаграммы'];
                 }
             }
         }
@@ -148,9 +148,7 @@ class vueStatistics extends CBitrixComponent implements Controllerable
 
         try {
             $service = new StatisticsData();
-            $result = $service->getDataChart($arData);
-
-            return !empty($result) ? $result : false;
+            return $service->getDataChart($arData);
         } catch (\Throwable $e) {
             return false;
         }
@@ -214,7 +212,10 @@ class vueStatistics extends CBitrixComponent implements Controllerable
         }
 
         if ($usr_group_id > 0) {
-            $allRealtorID = $arGroupRealtor[$usr_group_id];
+            $allRealtorID = $arGroupRealtor[$usr_group_id] ?? [];
+        }
+        if (empty($allRealtorID)) {
+            return [];
         }
 
         $usrIdToFio = [];
