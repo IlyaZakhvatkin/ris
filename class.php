@@ -1,238 +1,546 @@
-<?php if (!defined("B_PROLOG_INCLUDED") || B_PROLOG_INCLUDED !== true) die();
+<?php /** Класс интеграция регистрации Карты риэлтора с Битрикс24 Контакты */
 
-use Bitrix\Iblock\Elements\ElementBiznesTable;
-use Bitrix\Main\Engine\Contract\Controllerable;
-use Bitrix\Main\Engine\ActionFilter;
-use Bitrix\Main\Loader;
-use Bitrix\Main\UserTable;
-use Gorobmen\Balance\Services\StatisticsData;
+// Было local/php_interface/include/skaWebHookCart.php
 
-class vueStatistics extends CBitrixComponent implements Controllerable
+namespace Gorobmen\Payment\Services;
+
+use Bitrix\Highloadblock\HighloadBlockTable as HLBT;
+use Bitrix\Main\LoaderException;
+use CUser;
+use CUserFieldEnum;
+
+class Bitrix24
 {
-    public function __construct($component = null)
-    {
-        parent::__construct($component);
+    /** ID пользователя РИС*/
+    protected $uid = 0;
+    /** статусы из справочника */
+    public $arStatus = [];
+    /** этапы создания/редактирования Компаний/контактов */
+    protected $step = [
+        'KR' => [
+            'EXPORT' => 'Y',
+            'OPENED' => 'Y',
+            'HAS_PHONE' => 'Y',
+            'HAS_EMAIL' => 'Y',
+            'ASSIGNED_BY_ID' => 1, // ответственный (Поздняков Ю.)
+        ],
+        'PARTNER' => [], // создание бизнес-единицы
+    ];
+    /** коды пользовательских полей CRM */
+    protected $ufields = [
+        'cartNum' => 'UF_CRM_1629118174',
+        'gmail' => 'UF_CRM_1631661166',
+        'UF_OFFICES' => 'UF_CRM_1631829521'
+    ];
+    /** данные пользователя РИС */
+    public $arUsr = [];
+    /** ссылка Вебхука */
+    public $outhURL = 'https://risrf.bitrix24.ru/rest/1/bul9ednweme2a0v6/';
+    /** телефон пользователя РИС в формате +70000000000 */
+    protected $phone = '';
+    /** ID тип контакта */
+    protected $type_id = 0;
+    /** ID источника */
+    protected $source_id = 0;
+    /** тип телефона */
+    protected $type_phone = 'MAILING';
+    protected $type_phone_dop = 'MOBILE';
+    /** тип email */
+    protected $type_email = 'MAILING';
+    protected $type_email_dop = 'WORK';
+    /** ID статусов */
+    protected $statusID = [
+        'kr' => 41, // КР
+        'regcart' => 221, // Регистрация карты
+        'partner' => 49, // Партнер
+        'realtuslugi' => 75, // Риэлторские услуги
+        'oldRSB' => 171, // Бывший РСБ
+        'oldRealt' => 227, // Бывший Сотрудник РСБ
+        'personRSB' => 37, // РСБ - персональный
+        'groupRSB' => 223, // РСБ - групповой
+        'sotrudRSB' => 39, // Сотрудник у РСБ
+        'stajerRSB' => 225, // Стажер у РСБ
+        'oldPartner' => 43, // Бывший партнер
+        'kandidat' => 313, // Кандидат
+        'kandidatOtkaz' => 315, // Кандидат Отказ
+        'rastorjenie' => 317 // Расторжение
+    ];
 
-        Loader::includeModule('iblock');
+    public function __construct($usrID = 0, $stp = '')
+    {
+        if ($usrID > 0) {
+            $this->uid = $usrID;
+            $filter = ["ID" => $usrID];
+            $params = [
+                'FIELDS' => ['ID', 'LOGIN', 'NAME', 'LAST_NAME', 'SECOND_NAME', 'EMAIL', 'PERSONAL_MOBILE', 'PERSONAL_BIRTHDAY'],
+                'SELECT' => ['UF_CART_NUM', 'UF_USER_STATUS', 'UF_KANDIDAT_STATUS', 'UF_EMAIL_CORP', 'UF_EMAIL_GMAIL', 'UF_PHONE_DOP', 'UF_OFFICES']
+            ];
+            $this->arUsr = CUser::GetList($by = "ID", $order = "asc", $filter, $params)->Fetch();
+            if (!empty($this->arUsr['LOGIN'])) {
+                $this->phone = str_replace([" ", "(", ")", "-"], [""], $this->arUsr['LOGIN']);
+            }
+            if (!empty($this->arUsr['UF_USER_STATUS'])) {
+                $this->arUsr['UF_USER_STATUS'] = CUserFieldEnum::GetList([], ['ID' => $this->arUsr['UF_USER_STATUS']])
+                    ->Fetch()['XML_ID'];
+            }
+            if (empty($this->arUsr['UF_USER_STATUS']) && !empty($this->arUsr['UF_KANDIDAT_STATUS'])) {
+                $this->arUsr['UF_USER_STATUS'] = CUserFieldEnum::GetList([], ['ID' => $this->arUsr['UF_KANDIDAT_STATUS']])
+                    ->Fetch()['XML_ID'];
+            }
+            if (!empty($this->arUsr['UF_OFFICES'])) {
+                $HlBlockId = 14; // hl-блок места выдачи карт риэлторов
+                $hlblock = HLBT::getById($HlBlockId)->fetch();
+                $entity = HLBT::compileEntity($hlblock);
+                $entity_data_class = $entity->getDataClass();
+                $this->arUsr['UF_OFFICES'] = $entity_data_class::getList(array(
+                    'select' => array('ID', 'UF_OFFICE_ADDRESS'),
+                    'filter' => array('ID' => $this->arUsr['UF_OFFICES'])
+                ))->fetch()['UF_OFFICE_ADDRESS'];
+            }
+        }
+        // получаем статусы из справочника
+        $this->statusList();
+        if (!empty($this->arStatus)) {
+            $key_type = array_search($this->statusID['kr'], array_column($this->arStatus, 'ID'));
+            $key_source = array_search($this->statusID['regcart'], array_column($this->arStatus, 'ID'));
+            $key_comp_type = array_search($this->statusID['partner'], array_column($this->arStatus, 'ID'));
+            $key_comp_sfera = array_search($this->statusID['realtuslugi'], array_column($this->arStatus, 'ID'));
+
+            $this->step['KR']['TYPE_ID'] = $this->arStatus[$key_type]['STATUS_ID']; // тип контакта
+            $this->step['KR']['SOURCE_ID'] = $this->arStatus[$key_source]['STATUS_ID']; // источник
+            $this->step['PARTNER']['COMPANY_TYPE'] = $this->arStatus[$key_comp_type]['STATUS_ID']; // тип компании
+            $this->step['PARTNER']['INDUSTRY'] = $this->arStatus[$key_comp_sfera]['STATUS_ID']; // сфера деятельности компании
+
+        }
     }
 
-    protected function getDefaultPreFilters()
+    public function statusList($entity = ''): array
     {
-        return [
-            new ActionFilter\Authentication(true),
-            new ActionFilter\Csrf(),
-            new ActionFilter\HttpMethod([
-                ActionFilter\HttpMethod::METHOD_POST,
-            ]),
+        $action = 'crm.status.list';
+        $queryData = [];
+        if (!empty($entity)) {
+            $queryData['filter'] = ["ENTITY_ID" => $entity];
+        }
+        $res = $this->executeHook($action, $queryData);
+        $this->arStatus = $res['result'];
+
+        return $this->arStatus;
+    }
+
+    public function contactCheck()
+    {
+        $action = 'crm.contact.list';
+        $contactCheck = [];
+        $msg = '';
+        $queryData = [
+            'select' => ["ID", "NAME", "LAST_NAME", "SECOND_NAME", "EMAIL", "PHONE", "TYPE_ID", "SOURCE_ID", "UF_CART_NUM"]
         ];
-    }
 
-    public function configureActions()
-    {
-        return [];
-    }
-
-    public function executeComponent()
-    {
-        $this->getResult();
-        $this->includeComponentTemplate();
-    }
-
-    protected function getResult()
-    {
-        global $USER;
-
-        $usrID = (int)$USER->GetID();
-        $role = $this->getRole();
-
-        $this->arResult['authUser'] = ['id' => $usrID, 'role' => $role];
-
-        $arRealtors = [];
-
-        if (in_array($role, ['listAdmin', 'rsbGrope', 'listManager', 'listSecretary'])) {
-            $usr_group_id = ($role == 'rsbGrope') ? $usrID : 0;
-            $arRealtors = $this->getBizRealtors($usr_group_id);
+        // ищем по телефону
+        if (!empty($this->phone)) {
+            $queryData['filter'] = ['PHONE' => $this->phone];
+            $contactCheck = $this->executeHook($action, $queryData);
+            if ($contactCheck['total'] > 0)
+                $msg = "Контакт с телефоном {$this->arUsr['LOGIN']} существует";
+        }
+        // ищем по email
+        if ($contactCheck['total'] == 0 || empty($this->phone)) {
+            $queryData['filter'] = ['EMAIL' => $this->arUsr['EMAIL']];
+            $contactCheck = $this->executeHook($action, $queryData);
+            if ($contactCheck['total'] > 0)
+                $msg = "Контакт с email {$this->arUsr['EMAIL']} существует";
         }
 
-        $this->arResult['realtors'] = $arRealtors;
+        $contactCheck['res'] = ($contactCheck['total'] > 0) ? $msg : false;
+
+        return $contactCheck;
     }
 
-    /** Запрос от vue statistics для получения данных по статистике или ссылку на excel файл на скачивание */
-    public function getStatisticsDataAction($arData = [])
+    public function contactCheckCart()
     {
-        global $USER;
-        if (!empty($arData['type'])) {
-            $arData['arFilter'] = [
-                'dateStart' => !empty($arData['start']) ? date('d.m.Y', strtotime($arData['start'])) : '',
-                'dateEnd'   => !empty($arData['end']) ? date('d.m.Y', strtotime($arData['end'])) : '',
-                'OBJ_ID'    => $arData['objId'] ?? '',
-            ];
-            if (!empty($arData['realtorId'])) {
-                $role = $this->getRole($arData['realtorId']);
-                if ($role == 'rsbGrope') {
-                    $arData['arFilter']['OBJ_RSB'] = $arData['realtorId'];
+        $action = 'crm.contact.list';
+        $contactCheck = [];
+        $msg = '';
+        $queryData = [
+            'select' => ["ID", "NAME", "LAST_NAME", "SECOND_NAME", "EMAIL", "PHONE", "COMPANY_ID", "TYPE_ID", "SOURCE_ID",
+                $this->ufields['cartNum']]
+        ];
+
+        // ищем по номеру карты
+        if (!empty($this->arUsr['UF_CART_NUM'])) {
+            $queryData['filter'] = [$this->ufields['cartNum'] => $this->arUsr['UF_CART_NUM']];
+        }
+
+        $contactCheck = $this->executeHook($action, $queryData);
+
+        return $contactCheck;
+    }
+
+    /** Добавление контакта в CRM */
+    public function contactAdd(): array
+    {
+        $action = 'crm.contact.add';
+        $queryData = [
+            "fields" => $this->step['KR'],
+            'params' => ["REGISTER_SONET_EVENT" => "Y"]
+        ];
+        $queryData['fields']["NAME"] = $this->arUsr['NAME'];
+        $queryData['fields']["LAST_NAME"] = $this->arUsr['LAST_NAME'];
+        $queryData['fields']["SECOND_NAME"] = $this->arUsr['SECOND_NAME'];
+        $queryData['fields']["BIRTHDATE"] = $this->arUsr['PERSONAL_BIRTHDAY']; // дата рождения
+        $queryData['fields'][$this->ufields['cartNum']] = $this->arUsr['UF_CART_NUM']; // номер карты
+        $queryData['fields'][$this->ufields['UF_OFFICES']] = $this->arUsr['UF_OFFICES']; // место получения карты
+        $queryData['fields']["EMAIL"] = [["VALUE" => $this->arUsr['EMAIL'], "VALUE_TYPE" => $this->type_email]];
+        $queryData['fields']["PHONE"] = [["VALUE" => $this->phone, "VALUE_TYPE" => $this->type_phone]];
+
+        if (!empty($this->arUsr['UF_USER_STATUS'])) {
+            $queryData['fields']["TYPE_ID"] = $this->contactType();
+        }
+
+        $contact_add = $this->executeHook($action, $queryData);
+
+        return $contact_add;
+    }
+
+    /** Добавление компании в CRM */
+    public function companyAdd($title = ''): array
+    {
+        $action = 'crm.company.add';
+        $queryData = [
+            "fields" => $this->step['PARTNER'],
+            'params' => ["REGISTER_SONET_EVENT" => "Y"]
+        ];
+        $queryData['fields']['TITLE'] = $title;
+
+        $company_add = $this->executeHook($action, $queryData);
+
+        return $company_add;
+    }
+
+    /** Обновление контакта в CRM */
+    public function contactUpdate($arCont = [], $del = false): array
+    {
+        $action = 'crm.contact.update';
+        $queryData = [
+            "id" => $arCont['result'][0]['ID'],
+            "fields" => [],
+            'params' => ["REGISTER_SONET_EVENT" => "Y"]
+        ];
+        if ($del) {
+            switch ($this->arUsr['UF_USER_STATUS']) {
+                case 'individ':
+                case 'group':
+                case 'notdogovor':
+                    $key = $this->statusID['oldRSB'];
+                    break;
+                case 'agent':
+                case 'stajer':
+                    $key = $this->statusID['oldRealt'];
+                    break;
+            }
+            $key_type = array_search($key, array_column($this->arStatus, 'ID'));
+            $queryData['fields']["TYPE_ID"] = $this->arStatus[$key_type]['STATUS_ID'];
+        } else {
+            $queryData['fields'] = $this->step['KR'];
+            $queryData['fields']["NAME"] = $this->arUsr['NAME'];
+            $queryData['fields']["LAST_NAME"] = $this->arUsr['LAST_NAME'];
+            $queryData['fields']["SECOND_NAME"] = $this->arUsr['SECOND_NAME'];
+            $queryData['fields']["BIRTHDATE"] = $this->arUsr['PERSONAL_BIRTHDAY']; // дата рождения
+            $queryData['fields'][$this->ufields['cartNum']] = $this->arUsr['UF_CART_NUM']; // номер карты
+            $queryData['fields'][$this->ufields['UF_OFFICES']] = $this->arUsr['UF_OFFICES']; // место получения карты
+            $queryData['fields'][$this->ufields['gmail']] = (empty($this->arUsr['UF_EMAIL_GMAIL'])) ? '' : $this->arUsr['UF_EMAIL_GMAIL']; // почта gmail
+
+            $queryData['fields']["TYPE_ID"] = $this->contactType();
+
+            if (!empty($this->arUsr['PERSONAL_MOBILE'])) { // основной телефон
+                $this->phone = str_replace([" ", "(", ")", "-"], [""], $this->arUsr['PERSONAL_MOBILE']);
+            }
+            $dopPhone = str_replace([" ", "(", ")", "-"], [""], $this->arUsr['UF_PHONE_DOP']); //дополнительный телефон
+
+            // проверяем основной телефон
+            if (!empty($this->phone)) {
+                // ищем совпадение телефона
+                $key_phone_num = array_search($this->phone, array_column($arCont['result'][0]['PHONE'], 'VALUE'));
+                if ($key_phone_num !== false) {
+                    $arPhone = $arCont['result'][0]['PHONE'][$key_phone_num];
+                    if ($arPhone['VALUE_TYPE'] != $this->type_phone) {
+                        $arPhone['VALUE_TYPE'] = $this->type_phone;
+                        $queryData['fields']['PHONE'][] = $arPhone;
+                    }
                 } else {
-                    $arData['arFilter']['OBJ_RIELTOR'] = $arData['realtorId'];
+                    // ищем совпадение по типу телефона
+                    $key_phone = array_search($this->type_phone, array_column($arCont['result'][0]['PHONE'], 'VALUE_TYPE'));
+                    if ($key_phone !== false) {
+                        $arPhone = $arCont['result'][0]['PHONE'][$key_phone];
+                        $arPhone['VALUE'] = $this->phone;
+                        $queryData['fields']['PHONE'][] = $arPhone;
+                    } else {
+                        $queryData['fields']['PHONE'][] = ['VALUE_TYPE' => $this->type_phone, 'VALUE' => $this->phone];
+                    }
+                }
+            }
+
+            // проверяем дополнительный телефон
+            if (!empty($dopPhone) && $dopPhone != $this->phone) {
+                $key_phone_dop = array_search($this->type_phone_dop, array_column($arCont['result'][0]['PHONE'], 'VALUE_TYPE'));
+                if ($key_phone_dop !== false) {
+                    $arPhoneDop = $arCont['result'][0]['PHONE'][$key_phone_dop];
+                    $arPhoneDop['VALUE'] = $dopPhone;
+                    $queryData['fields']['PHONE'][] = $arPhoneDop;
+                } else {
+                    $queryData['fields']['PHONE'][] = ['VALUE_TYPE' => $this->type_phone_dop, 'VALUE' => $dopPhone];
+                }
+            }
+
+            // проверяем основной email
+            $key_email_val = false;
+            if (!empty($arCont['result'][0]['EMAIL']) && is_array($arCont['result'][0]['EMAIL']))
+                $key_email_val = array_search($this->arUsr['EMAIL'], array_column($arCont['result'][0]['EMAIL'], 'VALUE'));
+            if ($key_email_val !== false) {
+                $arEmail = $arCont['result'][0]['EMAIL'][$key_email_val];
+                if ($arEmail['VALUE_TYPE'] != $this->type_email) {
+                    $arEmail['VALUE_TYPE'] = $this->type_email;
+                    $queryData['fields']['EMAIL'][] = $arEmail;
                 }
             } else {
-                $role = $this->getRole();
-                if ($role == 'rsbGrope') {
-                    $arData['arFilter']['OBJ_RSB'] = $USER->GetID();
-                }
-                if ($role == 'realtor' || $role == 'rsbSingle') {
-                    $arData['arFilter']['OBJ_RIELTOR'] = $USER->GetID();
-                }
-            }
-            if ($arData['type'] == 'file') {
-                $arData['outExcel'] = 'Y';
-                if ($excel = $this->getExcel($arData)) {
-                    if (!empty($excel['error'])) {
-                        return ['status' => 'error', 'type' => $arData['type'], 'message' => $excel['error']];
-                    }
-                    if (!empty($excel['warning'])) {
-                        return ['status' => 'ok', 'type' => $arData['type'], 'message' => $excel['warning']];
-                    }
-                    if (!empty($excel['link'])) {
-                        return ['status' => 'ok', 'type' => $arData['type'], 'file' => $excel['link']];
-                    }
+                $key_email = false;
+                if (!empty($arCont['result'][0]['EMAIL']) && is_array($arCont['result'][0]['EMAIL']))
+                    $key_email = array_search($this->type_email, array_column($arCont['result'][0]['EMAIL'], 'VALUE_TYPE'));
+                if ($key_email !== false) {
+                    $arEmail = $arCont['result'][0]['EMAIL'][$key_email];
+                    $arEmail['VALUE'] = $this->arUsr['EMAIL'];
+                    $queryData['fields']['EMAIL'][] = $arEmail;
                 } else {
-                    return ['status' => 'error', 'message' => 'Ошибка при создании выгрузки в Excel'];
+                    $queryData['fields']['EMAIL'][] = ['VALUE_TYPE' => $this->type_email, 'VALUE' => $this->arUsr['EMAIL']];
                 }
             }
-            if ($arData['type'] == 'chart') {
-                $arData['outChart'] = 'Y';
-                $chart = $this->getDataChart($arData);
-                if ($chart !== false) {
-                    return ['status' => 'ok', 'type' => $arData['type'], 'chart' => $chart];
+
+            // проверяем корпоративный email
+            if (!empty($this->arUsr['UF_EMAIL_CORP']) && $this->arUsr['UF_EMAIL_CORP'] != $this->arUsr['EMAIL']) {
+                $key_email_dop = false;
+                if (!empty($arCont['result'][0]['EMAIL']) && is_array($arCont['result'][0]['EMAIL']))
+                    $key_email_dop = array_search($this->type_email_dop, array_column($arCont['result'][0]['EMAIL'], 'VALUE_TYPE'));
+                if ($key_email_dop !== false) {
+                    $arEmailDop = $arCont['result'][0]['EMAIL'][$key_email_dop];
+                    $arEmailDop['VALUE'] = $this->arUsr['UF_EMAIL_CORP'];
+                    $queryData['fields']['EMAIL'][] = $arEmailDop;
                 } else {
-                    return ['status' => 'error', 'message' => 'Ошибка при выгрузке данных для диаграммы'];
+                    $queryData['fields']['EMAIL'][] = ['VALUE_TYPE' => $this->type_email_dop, 'VALUE' => $this->arUsr['UF_EMAIL_CORP']];
                 }
             }
         }
+        $contact_update = $this->executeHook($action, $queryData);
 
-        return [];
-    }
-
-    private function getExcel(array $arData = [])
-    {
-        if (!Loader::includeModule('gorobmen.balance')) {
-            return ['error' => 'Module gorobmen.balance not found'];
+        // удаляем контакт из компании
+        if ($del && $contact_update['result']) {
+            $queryDataDel = [
+                "id" => $arCont['result'][0]['COMPANY_ID'],
+                "fields" => ['CONTACT_ID' => $arCont['result'][0]['ID']],
+                'params' => ["REGISTER_SONET_EVENT" => "Y"]
+            ];
+            $contact_del_company = $this->executeHook('crm.company.contact.delete', $queryDataDel);
         }
 
-        try {
-            $service = new StatisticsData();
-            $result = $service->getExcel($arData);
+        $contact_update['res'] = 'Существующий контакт был изменен';
 
-            if (!empty($result['warning'])) {
-                return ['warning' => $result['warning']];
-            }
-
-            if (!empty($result['link'])) {
-                return [
-                    'link'        => $result['link'],
-                    'dateWarning' => $result['dateWarning'] ?? false,
-                ];
-            }
-        } catch (\Throwable $e) {
-            return ['error' => $e->getMessage()];
-        }
-
-        return false;
+        return $contact_update;
     }
 
-    private function getDataChart(array $arData = [])
+    public function contactUpdateCart($contID = ''): array
     {
-        if (!Loader::includeModule('gorobmen.balance')) {
-            return false;
-        }
+        $action = 'crm.contact.update';
+        $queryData = [
+            "id" => $contID,
+            "fields" => []
+        ];
+        $queryData['fields'][$this->ufields['cartNum']] = $this->arUsr['UF_CART_NUM'];
 
-        try {
-            $service = new StatisticsData();
-            return $service->getDataChart($arData);
-        } catch (\Throwable $e) {
-            return false;
-        }
+        $contact_update_cart = $this->executeHook($action, $queryData);
+
+        return $contact_update_cart;
     }
 
-    /** Определяем роль текущего пользователя */
-    private function getRole($id = 0)
+    public function contactType(): array
     {
-        global $USER;
+        $status_id = false;
+        $key = 'Не определен';
+        switch ($this->arUsr['UF_USER_STATUS']) {
+            case 'individ':
+                $key = $this->statusID['personRSB'];
+                break;
+            case 'group':
+                $key = $this->statusID['groupRSB'];
+                break;
+            case 'agent':
+                $key = $this->statusID['sotrudRSB'];
+                break;
+            case 'stajer':
+                $key = $this->statusID['stajerRSB'];
+                break;
+            case 'kandidat':
+                $key = $this->statusID['kandidat'];
+                break;
+            case 'otkaz':
+                $key = $this->statusID['kandidatOtkaz'];
+                break;
+            default:
+                $key = $this->statusID['kr'];
+        }
+        // если начало расторжения
+        if (in_array(16, CUser::GetUserGroup($this->uid))) {
+            $key = $this->statusID['rastorjenie'];
+        }
 
-        $role = 'realtor';
-        $arUsrGroup = ($id > 0) ? CUSER::GetUserGroup($id) : $USER->GetUserGroupArray();
+        if (is_array($this->arStatus)) {
+            $key_type = array_search($key, array_column($this->arStatus, 'ID'));
+            $status_id = $this->arStatus[$key_type]['STATUS_ID'];
+        }
 
-        // администратор
-        if (in_array('1', $arUsrGroup))
-            $role = 'listAdmin';
-        // руководитель
-        if (in_array('17', $arUsrGroup))
-            $role = 'listManager';
-        // Офис менеджер
-        if (in_array('13', $arUsrGroup))
-            $role = 'listSecretary';
-        // РСБ Группа
-        if (in_array('10', $arUsrGroup))
-            $role = 'rsbGrope';
-        // РСБ Персональный
-        if (in_array('12', $arUsrGroup) && !in_array('10', $arUsrGroup))
-            $role = 'rsbSingle';
-
-        return $role;
+        return $status_id;
     }
 
-    /** Получаем риэлторов из бизнес-единиц */
-    private function getBizRealtors($usr_group_id = 0)
+    public function contactAddCompany($contID = '', $compID = ''): array
     {
-        $arOut = [];
-        $arBizUsers = [];
-        $allRealtorID = [];
-        $rs = ElementBiznesTable::getList([
-            'select' => ['ID', 'IBLOCK_SECTION_ID', 'REALTOR_' => 'BIZ_REALTOR', 'MANAGER_' => 'BIZ_MANAGER'],
-            'filter' => ['ACTIVE' => 'Y'],
+        $action = 'crm.contact.update';
+        $queryData = [
+            "id" => $contID,
+            "fields" => []
+        ];
+        $queryData['fields']['COMPANY_IDS'] = [$compID];
+        //$queryData['fields']['COMPANY_ID'] = $compID;
+        $queryData['fields']['TYPE_ID'] = $this->contactType();
+
+        $contact_update_cart = $this->executeHook($action, $queryData);
+
+        return $contact_update_cart;
+    }
+
+    public function executeHook($action = '', $params = []): array
+    {
+        $queryURL = $this->outhURL . $action;
+        $queryData = http_build_query($params);
+
+        $curl = curl_init();
+        curl_setopt_array($curl, [
+            CURLOPT_SSL_VERIFYPEER => 1,
+            CURLOPT_POST => 1,
+            CURLOPT_HEADER => 0,
+            CURLOPT_RETURNTRANSFER => 1,
+            CURLOPT_URL => $queryURL,
+            CURLOPT_POSTFIELDS => $queryData
         ]);
-        while ($ar = $rs->fetch()) {
-            $allRealtorID[] = $ar['REALTOR_VALUE'];
-            $arBizUsers[$ar['IBLOCK_SECTION_ID']][] = $ar;
+
+        $result = curl_exec($curl);
+        curl_close($curl);
+
+        return json_decode($result, true);
+    }
+
+    /** этап регистрации карты риэлтора */
+    public function stepKR(): array
+    {
+        $contact_check = $this->contactCheck();
+        $res = $contact_check['res'];
+        if ($contact_check['total'] == 0) {
+            $res = $this->contactAdd();
+        } elseif (!empty($contact_check['result'])) {
+            $res = $this->contactUpdate($contact_check);
         }
 
-        $arGroupRealtor = [];
-        foreach ($arBizUsers as $k => $biz) {
-            if (count($biz) > 1) {
-                $tmp = [];
-                $gr_key = false;
-                foreach ($biz as $bz) {
-                    $tmp[] = $bz['REALTOR_VALUE'];
-                    if (!empty($bz['MANAGER_VALUE']))
-                        $gr_key = $bz['REALTOR_VALUE'];
+        return $res;
+    }
+
+    /**
+     * этап добавления/редактирования/удаления бизнес-единицы
+     * @param string $title
+     * @param string $id ид компании
+     * @param string $action add/update/del
+     * @return mixed
+     */
+    public function stepPartner($title = '', $id = '', $action = '')
+    {
+        $this->step['PARTNER']['OPENED'] = ($action == 'add' || $action == 'update') ? 'Y' : 'N';
+
+        if (!empty($title) && $action == 'add') {
+            $companyAdd = $this->companyAdd($title);
+            if (!empty($companyAdd['result'])) {
+                return $companyAdd['result'];
+            }
+        }
+
+        if (!empty($id) && $action == 'del') {
+            $key_comp_type = array_search($this->statusID['oldPartner'], array_column($this->arStatus, 'ID'));
+            $this->step['PARTNER']['COMPANY_TYPE'] = $this->arStatus[$key_comp_type]['STATUS_ID']; // тип компании
+            $action = 'crm.company.update';
+            $queryData = [
+                "id" => $id,
+                "fields" => $this->step['PARTNER'],
+                'params' => ["REGISTER_SONET_EVENT" => "Y"]
+            ];
+
+            $company_del = $this->executeHook($action, $queryData);
+
+            return $company_del;
+        }
+
+        if (!empty($title) && !empty($id) && $action == 'update') {
+            $action = 'crm.company.update';
+            $queryData = [
+                "id" => $id,
+                "fields" => $this->step['PARTNER'],
+                'params' => ["REGISTER_SONET_EVENT" => "Y"]
+            ];
+            $queryData['fields']['TITLE'] = $title;
+
+            $company_update = $this->executeHook($action, $queryData);
+
+            return $company_update;
+        }
+    }
+
+    /**
+     * привязываем контакт к компании
+     * @param string $companyID id компании
+     * @return array
+     */
+    public function stepContactInCompany($companyID = '')
+    {
+        $res = $this->contactCheckCart(); // ищем контакт по номеру карты
+
+        if ($res['total'] > 0) { //добавляем контакт в компанию
+            $res = $this->contactAddCompany($res['result'][0]['ID'], $companyID);
+        } else { // ищем контакт по телефону и емайлу
+            $contact_check = $this->contactCheck();
+            if ($contact_check['total'] == 0) { // добавляем контакт
+                $res = $this->contactAdd();
+                if (!empty($res['result'])) {
+                    $this->contactAddCompany($res['result'], $companyID);
                 }
-                if ($gr_key)
-                    $arGroupRealtor[$gr_key] = $tmp;
+            } elseif (!empty($contact_check['result'])) { // добавляем номер карты риэлтора
+                $res = $this->contactUpdateCart($contact_check['result'][0]['ID']);
+                $this->contactAddCompany($contact_check['result'][0]['ID'], $companyID);
             }
         }
 
-        if ($usr_group_id > 0) {
-            $allRealtorID = $arGroupRealtor[$usr_group_id] ?? [];
-        }
-        if (empty($allRealtorID)) {
-            return [];
+        return $res;
+    }
+
+    /**
+     * изменение и удаление резидента в рис.рф
+     * @param bool $del перевод статуса в Бывший
+     * @return array
+     * @throws LoaderException
+     */
+    public function stepContactUpdate($del = false)
+    {
+
+        $res = $this->contactCheckCart(); // ищем контакт по номеру карты
+
+        if ($res['total'] > 0) { //обновляем свойства контакта
+            $res = $this->contactUpdate($res, $del);
         }
 
-        $usrIdToFio = [];
-        $rsUs = UserTable::getList([
-            'filter' => ['ID' => $allRealtorID],
-            'select' => ['ID', 'NAME', 'LAST_NAME', 'SECOND_NAME'],
-        ]);
-        while ($arUs = $rsUs->fetch()) {
-            $usrIdToFio[$arUs['ID']] = mb_convert_case($arUs['LAST_NAME'] . ' ' . $arUs['NAME'] . ' ' . $arUs['SECOND_NAME'], MB_CASE_TITLE);
-        }
-        asort($usrIdToFio, SORT_STRING);
-
-        foreach ($usrIdToFio as $id => $fio) {
-            $arOut[] = ['value' => (int)$id, 'label' => $fio];
-        }
-
-        return $arOut;
+        return $res;
     }
 
 }
