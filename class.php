@@ -46,22 +46,16 @@ class OrderApprove
                     'REALTOR_EMAIL' => $arData['rsbEmail'],
                     'ORDER_ID' => $orderId,
                 ];
+
                 if (!empty($arData['rsbType']) && $arData['rsbType'] == 'kandidat') {
                     $mess_id = 79;
                 } else {
                     $mess_id = 76;
                 }
 
-                // Перехватываем любые ошибки при отправке
+                // Вызываем наш новый метод вместо MailEvent::send
                 try {
-                    MailEvent::send([
-                        "EVENT_NAME" => $event,
-                        'MESSAGE_ID' => $mess_id,
-                        "DUBLICATE" => 'N',
-                        "LID" => "s1",
-                        "C_FIELDS" => $arFields,
-                        "LANGUAGE_ID" => "ru"
-                    ]);
+                    self::sendOrderEmail($mess_id, $arFields);
                 } catch (Throwable $e) {
                     $mail_error = $e->getMessage();
                 }
@@ -162,8 +156,8 @@ class OrderApprove
         require_once $phpMailerDir . 'PHPMailer.php';
         require_once $phpMailerDir . 'SMTP.php';
 
-        $mailFrom = 'dog@risrf.ru';
-        $smtpPassw = 'Ujh45Qdf1';
+        $mailFrom = Option::get('gorobmen.payment', 'payment_email', '');
+        $smtpPassw = Option::get('gorobmen.payment', 'payment_email_pass', '');
 
         $mail = new PHPMailer(true);
 
@@ -191,4 +185,3 @@ class OrderApprove
         }
     }
 }
-
