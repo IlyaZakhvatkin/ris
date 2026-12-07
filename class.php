@@ -4,7 +4,6 @@ namespace Gorobmen\Payment\Services;
 use Bitrix\Main\Config\Option;
 use Bitrix\Main\Diag\Debug;
 use Bitrix\Main\Sms\Event as SmsEvent;
-use Bitrix\Main\Mail\Event as MailEvent;
 use Bitrix\Main\Loader;
 use Gorobmen\Smsbilain\SmsActionPostSms;
 use Gorobmen\Smsbilain\SmsClient;
@@ -151,13 +150,16 @@ class OrderApprove
     /** Прямая отправка через PHPMailer (SMTP Яндекс) */
     private static function sendViaSmtp(string $to, string $subject, string $message): bool
     {
-        $phpMailerDir = $_SERVER['DOCUMENT_ROOT'] . '/local/php_interface/lib/PHPMailer/src/';
-        require_once $phpMailerDir . 'Exception.php';
-        require_once $phpMailerDir . 'PHPMailer.php';
-        require_once $phpMailerDir . 'SMTP.php';
+        require 'path/to/PHPMailer/src/Exception.php';
+        require 'path/to/PHPMailer/src/PHPMailer.php';
+        require 'path/to/PHPMailer/src/SMTP.php';
 
         $mailFrom = Option::get('gorobmen.payment', 'payment_email', '');
         $smtpPassw = Option::get('gorobmen.payment', 'payment_email_pass', '');
+
+        if (empty($mailFrom) || empty($smtpPassw)) {
+            throw new \RuntimeException('Не заполнены настройки SMTP (email или пароль) в модуле gorobmen.payment');
+        }
 
         $mail = new PHPMailer(true);
 
