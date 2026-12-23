@@ -100,39 +100,41 @@ class RealtorsEvents
         $order = 'desc';
         $arUserOld = CUser::GetList($by, $order, ['ID' => $arFields['ID']])->fetch();
 
-        $entity_data_class = self::getHlDataClass('realtors-office');
+        // После подключения проверить правильно ли сработает условие!!!
+        if ($arUserOld['ACTIVE'] === 'N' && $arFields['ACTIVE'] === 'Y') {
+            $entity_data_class = self::getHlDataClass('realtors-office');
+            $dataOffice = $entity_data_class::getList([
+                'select' => ['*'],
+                'filter' => ['ID' => $arFields['UF_OFFICES']],
+            ])->fetch();
 
-        $dataOffice = $entity_data_class::getList([
-            'select' => ['*'],
-            'filter' => ['ID' => $arFields['UF_OFFICES']],
-        ])->fetch();
+            $arEventBankFields = [
+                'EMAIL' => $arUserOld['EMAIL'],
+                'REALTOR_IO' => $arUserOld['NAME'] . ' ' . $arUserOld['SECOND_NAME'],
+                'REALTOR_NUMCART' => $arUserOld['UF_CART_NUM'],
+                'REALTOR_LAST_NAME' => $arUserOld['LAST_NAME'],
+                'REALTOR_NAME' => $arUserOld['NAME'],
+                'REALTOR_SECOND_NAME' => $arUserOld['SECOND_NAME'],
+                'REALTOR_BIRTHDAY' => $arUserOld['PERSONAL_BIRTHDAY'],
+                'REALTOR_PHONE' => $arUserOld['PERSONAL_MOBILE'],
+                'BANK_OFFICE' => $dataOffice['UF_OFFICE_NAME'] ?? '',
+                'BANK_FIO' => $dataOffice['UF_OFFICE_FIO'] ?? '',
+                'BANK_PHONE' => $dataOffice['UF_OFFICE_PHONE'] ?? '',
+                'BANK_ADDRESS' => $dataOffice['UF_OFFICE_ADDRESS'] ?? '',
+                'BANK_EMAIL' => $dataOffice['UF_OFFCE_EMAIL'] ?? '',
+            ];
 
-        $arEventBankFields = [
-            'EMAIL' => $arUserOld['EMAIL'],
-            'REALTOR_IO' => $arUserOld['NAME'] . ' ' . $arUserOld['SECOND_NAME'],
-            'REALTOR_NUMCART' => $arUserOld['UF_CART_NUM'],
-            'REALTOR_LAST_NAME' => $arUserOld['LAST_NAME'],
-            'REALTOR_NAME' => $arUserOld['NAME'],
-            'REALTOR_SECOND_NAME' => $arUserOld['SECOND_NAME'],
-            'REALTOR_BIRTHDAY' => $arUserOld['PERSONAL_BIRTHDAY'],
-            'REALTOR_PHONE' => $arUserOld['PERSONAL_MOBILE'],
-            'BANK_OFFICE' => $dataOffice['UF_OFFICE_NAME'] ?? '',
-            'BANK_FIO' => $dataOffice['UF_OFFICE_FIO'] ?? '',
-            'BANK_PHONE' => $dataOffice['UF_OFFICE_PHONE'] ?? '',
-            'BANK_ADDRESS' => $dataOffice['UF_OFFICE_ADDRESS'] ?? '',
-            'BANK_EMAIL' => $dataOffice['UF_OFFCE_EMAIL'] ?? '',
-        ];
+            $event = new CEvent();
+            $event->Send('NEW_REALTORS', 's1', $arEventBankFields);
 
-        $event = new CEvent();
-        $event->Send('NEW_REALTORS', 's1', $arEventBankFields);
+            // добавляем пользователя в контакты CRM - Потом проверить по логике процесса нужно ли тут это!!!
+            if (!Loader::includeModule('gorobmen.payment')) {
+                throw new SystemException('Модуль gorobmen.payment не найден');
+            }
 
-        // добавляем пользователя в контакты CRM - Потом проверить по логике процесса нужно ли тут это!!!
-        if (!Loader::includeModule('gorobmen.payment')) {
-            throw new SystemException('Модуль gorobmen.payment не найден');
-        }
-
-        $hook = new Bitrix24($arFields['ID']);
-        if (!empty($hook->isActive)) $hook->stepKR();
+            $hook = new Bitrix24($arFields['ID']);
+            if (!empty($hook->isActive)) $hook->stepKR();
+        }        
     }
 
     /** При обновлении пользователя проверяет уникальность нового телефона и email */
@@ -140,20 +142,6 @@ class RealtorsEvents
     {
         $by = 'ID';
         $order = 'desc';
-
-        // проверяем телефон на занятость
-        $arUserPhone = CUser::GetList($by, $order, [
-            'PERSONAL_MOBILE' => $arFields['PERSONAL_MOBILE'],
-            '!ID' => $arFields['ID'],
-        ])->fetch();
-
-        if (!empty($arUserPhone)) {
-            throw new SystemException(
-                str_replace('#PHONE#', $arUserPhone['PERSONAL_MOBILE'],
-                Loc::getMessage('SOTKOM_REALTORS_USED_PHONE'))
-            );
-        }
-
         // получаем текущие данные пользователя один раз для проверки изменений телефона и email
         $arUser = CUser::GetList(
             $by,
@@ -162,26 +150,44 @@ class RealtorsEvents
             ['SELECT' => ['UF_*']]
         )->fetch();
 
-        if ($arUser && $arUser['PERSONAL_MOBILE'] !== $arFields['PERSONAL_MOBILE']) {
-            $arFields['LOGIN'] = $arFields['PERSONAL_MOBILE'];
-            $arFields['PHONE_NUMBER'] = preg_replace('/[^+0-9]/', '', $arFields['PERSONAL_MOBILE']);
-            $arFields['UF_HISTORY_PHONE'] = implode(',', array_filter([
-                $arUser['UF_HISTORY_PHONE'] ?? '',
-                $arFields['PERSONAL_MOBILE'],
-            ]));
+        if (!$arUser) return;
+
+        // проверяем и обновляем телефон
+        if (!empty($arFields['PERSONAL_MOBILE'])) {
+            $arUserPhone = CUser::GetList($by, $order, [
+                'PERSONAL_MOBILE' => $arFields['PERSONAL_MOBILE'],
+                '!ID' => $arFields['ID'],
+            ])->fetch();
+
+            if (!empty($arUserPhone)) {
+                throw new SystemException(
+                    str_replace('#PHONE#', $arUserPhone['PERSONAL_MOBILE'], Loc::getMessage('SOTKOM_REALTORS_USED_PHONE'))
+                );
+            }
+
+            if ($arUser['PERSONAL_MOBILE'] !== $arFields['PERSONAL_MOBILE']) {
+                $arFields['LOGIN'] = $arFields['PERSONAL_MOBILE'];
+                $arFields['PHONE_NUMBER'] = preg_replace('/[^+0-9]/', '', $arFields['PERSONAL_MOBILE']);
+                $arFields['UF_HISTORY_PHONE'] = implode(',', array_filter([
+                    $arUser['UF_HISTORY_PHONE'] ?? '',
+                    $arFields['PERSONAL_MOBILE'],
+                ]));
+            }
         }
 
-        // проверяем email на занятость
-        $arUserEmail = CUser::GetList($by, $order, [
-            'EMAIL' => $arFields['EMAIL'],
-            '!ID' => $arFields['ID'],
-        ])->fetch();
+        // проверяем и обновляем email
+        if (!empty($arFields['EMAIL'])) {
+            $arUserEmail = CUser::GetList($by, $order, [
+                'EMAIL' => $arFields['EMAIL'],
+                '!ID' => $arFields['ID'],
+            ])->fetch();
 
-        if (empty($arUserEmail) && $arUser && $arUser['EMAIL'] !== $arFields['EMAIL']) {
-            $arFields['UF_HISTORY_EMAIL'] = implode(',', array_filter([
-                $arUser['UF_HISTORY_EMAIL'] ?? '',
-                $arFields['EMAIL'],
-            ]));
+            if (empty($arUserEmail) && $arUser['EMAIL'] !== $arFields['EMAIL']) {
+                $arFields['UF_HISTORY_EMAIL'] = implode(',', array_filter([
+                    $arUser['UF_HISTORY_EMAIL'] ?? '',
+                    $arFields['EMAIL'],
+                ]));
+            }
         }
     }
 
@@ -202,7 +208,7 @@ class RealtorsEvents
         }
     }
 
-    private function getHlDataClass(string $optionName): string
+    static private function getHlDataClass(string $optionName): string
     {
         if (!Loader::includeModule('highloadblock')) {
             throw new SystemException('Модуль highloadblock не установлен');
