@@ -4,7 +4,6 @@ namespace Sotkom\Realtors\Services;
 
 use Bitrix\Highloadblock\HighloadBlockTable;
 use Bitrix\Main\Config\Option;
-use Bitrix\Main\Diag\Debug;
 use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\SystemException;
@@ -18,9 +17,9 @@ Loc::loadMessages(__FILE__);
 class RealtorsEvents
 {
     /** Проверяем существуеь ли пользователь с таким email или телефоном */
-    public function checkBeforeCardRegister(array &$arFields): void
+    static public function checkBeforeCardRegister(array &$arFields): void
     {
-        $entity_data_class = $this->getHlDataClass('hlblockID');
+        $entity_data_class = self::getHlDataClass('hlblockID');
 
         // проверяем номер карты на существование и занятость
         $arData = $entity_data_class::getList([
@@ -61,11 +60,11 @@ class RealtorsEvents
     }
 
     /** Сохраняем согласие на обработку персональных данных */
-    public function approveContract(array $userFields): void
+    static public function approveContract(array $userFields): void
     {
         if ((int)$userFields['USER_ID'] <= 0) return;
 
-        $entity_data_class = $this->getHlDataClass('hlblockID');
+        $entity_data_class = self::getHlDataClass('hlblockID');
 
         $row = $entity_data_class::getList([
             'select' => ['ID'],
@@ -94,54 +93,50 @@ class RealtorsEvents
         }
     }
 
-    /** Отправляем сообщение и делаем запись в Битрикс24 о регистарции карты риэлтора */
-    public function afterCardActivation(array $arFields): void
+    /** При активации карты отправляет сообщение админу и риэлторк, а так же создание записи в Битрикс24 */
+    static public function afterCardRegister(array $arFields): void
     {
         $by = 'ID';
         $order = 'desc';
         $arUserOld = CUser::GetList($by, $order, ['ID' => $arFields['ID']])->fetch();
 
-        if ($arUserOld && $arUserOld['ACTIVE'] === 'N' && ($arFields['ACTIVE'] ?? '') === 'Y') {
-            $entity_data_class = $this->getHlDataClass('realtors-office');
+        $entity_data_class = self::getHlDataClass('realtors-office');
 
-            $dataOffice = $entity_data_class::getList([
-                'select' => ['*'],
-                'filter' => ['ID' => $arFields['UF_OFFICES']],
-            ])->fetch();
+        $dataOffice = $entity_data_class::getList([
+            'select' => ['*'],
+            'filter' => ['ID' => $arFields['UF_OFFICES']],
+        ])->fetch();
 
-            $arEventBankFields = [
-                'EMAIL' => $arUserOld['EMAIL'],
-                'REALTOR_IO' => $arUserOld['NAME'] . ' ' . $arUserOld['SECOND_NAME'],
-                'REALTOR_NUMCART' => $arUserOld['UF_CART_NUM'],
-                'REALTOR_LAST_NAME' => $arUserOld['LAST_NAME'],
-                'REALTOR_NAME' => $arUserOld['NAME'],
-                'REALTOR_SECOND_NAME' => $arUserOld['SECOND_NAME'],
-                'REALTOR_BIRTHDAY' => $arUserOld['PERSONAL_BIRTHDAY'],
-                'REALTOR_PHONE' => $arUserOld['PERSONAL_MOBILE'],
-                'BANK_OFFICE' => $dataOffice['UF_OFFICE_NAME'] ?? '',
-                'BANK_FIO' => $dataOffice['UF_OFFICE_FIO'] ?? '',
-                'BANK_PHONE' => $dataOffice['UF_OFFICE_PHONE'] ?? '',
-                'BANK_ADDRESS' => $dataOffice['UF_OFFICE_ADDRESS'] ?? '',
-                'BANK_EMAIL' => $dataOffice['UF_OFFCE_EMAIL'] ?? '',
-            ];
+        $arEventBankFields = [
+            'EMAIL' => $arUserOld['EMAIL'],
+            'REALTOR_IO' => $arUserOld['NAME'] . ' ' . $arUserOld['SECOND_NAME'],
+            'REALTOR_NUMCART' => $arUserOld['UF_CART_NUM'],
+            'REALTOR_LAST_NAME' => $arUserOld['LAST_NAME'],
+            'REALTOR_NAME' => $arUserOld['NAME'],
+            'REALTOR_SECOND_NAME' => $arUserOld['SECOND_NAME'],
+            'REALTOR_BIRTHDAY' => $arUserOld['PERSONAL_BIRTHDAY'],
+            'REALTOR_PHONE' => $arUserOld['PERSONAL_MOBILE'],
+            'BANK_OFFICE' => $dataOffice['UF_OFFICE_NAME'] ?? '',
+            'BANK_FIO' => $dataOffice['UF_OFFICE_FIO'] ?? '',
+            'BANK_PHONE' => $dataOffice['UF_OFFICE_PHONE'] ?? '',
+            'BANK_ADDRESS' => $dataOffice['UF_OFFICE_ADDRESS'] ?? '',
+            'BANK_EMAIL' => $dataOffice['UF_OFFCE_EMAIL'] ?? '',
+        ];
 
-            $event = new CEvent();
-            $event->Send('NEW_REALTORS', 's1', $arEventBankFields);
+        $event = new CEvent();
+        $event->Send('NEW_REALTORS', 's1', $arEventBankFields);
 
-            // добавляем пользователя в контакты CRM
-            if (!Loader::includeModule('gorobmen.payment')) {
-                throw new SystemException('Модуль gorobmen.payment не найден');
-            }
-
-            $hook = new Bitrix24($arFields['ID']);
-            if (!empty($hook->isActive)) {
-                $hook->stepKR();
-            }
+        // добавляем пользователя в контакты CRM - Потом проверить по логике процесса нужно ли тут это!!!
+        if (!Loader::includeModule('gorobmen.payment')) {
+            throw new SystemException('Модуль gorobmen.payment не найден');
         }
+
+        $hook = new Bitrix24($arFields['ID']);
+        if (!empty($hook->isActive)) $hook->stepKR();
     }
 
     /** При обновлении пользователя проверяет уникальность нового телефона и email */
-    private function afterUserUpdate(array &$arFields): void
+    static public function afterUserUpdate(array &$arFields): void
     {
         $by = 'ID';
         $order = 'desc';
@@ -191,11 +186,11 @@ class RealtorsEvents
     }
 
     /** При удалении пользователя мы удаляем запись её номер - может оставить в событиях!!! */
-    public function onUserDelete(int $userId): void
+    static public function onUserDelete(int $userId): void
     {
         if ($userId <= 0) return;
 
-        $entity_data_class = $this->getHlDataClass('hlblockID');
+        $entity_data_class = self::getHlDataClass('hlblockID');
 
         $row = $entity_data_class::getList([
             'select' => ['ID'],
