@@ -13,15 +13,13 @@ use CEvent;
 use CUser;
 use Gorobmen\Payment\Services\Bitrix24;
 
+Loc::loadMessages(__FILE__);
+
 class RealtorsEvents
 {
-    public function validateBeforeRegister(array &$arFields): void
+    /** Проверяем существуеь ли пользователь с таким email или телефоном */
+    public function checkBeforeCardRegister(array &$arFields): void
     {
-        Debug::writeToFile('BeforeUserReg', 'EventRealtor', '/local/logs/show_events.log');
-        Loader::includeModule('highloadblock');
-
-        $hlblock = HighloadBlockTable::getById(Option::get('sotkom.realtors', 'hlblockID'))->fetch();
-        $entity = HighloadBlockTable::compileEntity($hlblock);
         $entity_data_class = $this->getHlDataClass('hlblockID');
 
         // проверяем номер карты на существование и занятость
@@ -62,14 +60,12 @@ class RealtorsEvents
         $arFields['UF_HISTORY_PHONE'] = $arFields['PERSONAL_MOBILE'];
     }
 
-    public function processAfterRegister(array $userFields): void
+    /** Сохраняем согласие на обработку персональных данных */
+    public function approveContract(array $userFields): void
     {
         if ((int)$userFields['USER_ID'] <= 0) return;
 
-        Loader::includeModule('highloadblock');
-        $hlblock = HighloadBlockTable::getById(Option::get('sotkom.realtors', 'hlblockID'))->fetch();
-        $entity = HighloadBlockTable::compileEntity($hlblock);
-        $entity_data_class = $this->getHlDataClass('realtors-office');
+        $entity_data_class = $this->getHlDataClass('hlblockID');
 
         $row = $entity_data_class::getList([
             'select' => ['ID'],
@@ -93,37 +89,20 @@ class RealtorsEvents
                 (int)$userFields['UF_CONSENT_ID'],
                 $fullName,
                 'Регистрация',
-                [
-                    'USER_ID' => (int)$userFields['USER_ID'],
-                ]
+                ['USER_ID' => (int)$userFields['USER_ID']]
             );
         }
     }
 
-    public function processBeforeUpdate(array &$arFields): void
+    /** Отправляем сообщение и делаем запись в Битрикс24 о регистарции карты риэлтора */
+    public function afterCardActivation(array $arFields): void
     {
-        if (!empty($arFields['PASSWORD'])) {
-            $this->handleActivation($arFields);
-        }
-
-        if (!empty($arFields['PERSONAL_MOBILE']) && !empty($arFields['EMAIL'])) {
-            $this->handleContactsUpdate($arFields);
-        }
-    }
-
-    private function handleActivation(array $arFields): void
-    {
-        Debug::writeToFile('BeforeUserUpdate_PASSWORD', 'EventRealtor', '/local/logs/show_events.log');
-
         $by = 'ID';
         $order = 'desc';
         $arUserOld = CUser::GetList($by, $order, ['ID' => $arFields['ID']])->fetch();
 
         if ($arUserOld && $arUserOld['ACTIVE'] === 'N' && ($arFields['ACTIVE'] ?? '') === 'Y') {
-            Loader::includeModule('highloadblock');
-            $hlblock = HighloadBlockTable::getById(Option::get('sotkom.realtors', 'realtors-office'))->fetch();
-            $entity = HighloadBlockTable::compileEntity($hlblock);
-            $entity_data_class = $entity->getDataClass();
+            $entity_data_class = $this->getHlDataClass('realtors-office');
 
             $dataOffice = $entity_data_class::getList([
                 'select' => ['*'],
@@ -161,10 +140,9 @@ class RealtorsEvents
         }
     }
 
-    private function handleContactsUpdate(array &$arFields): void
+    /** При обновлении пользователя проверяет уникальность нового телефона и email */
+    private function afterUserUpdate(array &$arFields): void
     {
-        Debug::writeToFile('BeforeUserUpdate_MOBILE_EMAIL', 'EventRealtor', '/local/logs/show_events.log');
-
         $by = 'ID';
         $order = 'desc';
 
@@ -212,14 +190,12 @@ class RealtorsEvents
         }
     }
 
-    public function processUserDelete(int $userId): void
+    /** При удалении пользователя мы удаляем запись её номер - может оставить в событиях!!! */
+    public function onUserDelete(int $userId): void
     {
         if ($userId <= 0) return;
 
-        Loader::includeModule('highloadblock');
-        $hlblock = HighloadBlockTable::getById(Option::get('sotkom.realtors', 'hlblockID'))->fetch();
-        $entity = HighloadBlockTable::compileEntity($hlblock);
-        $entity_data_class = $entity->getDataClass();
+        $entity_data_class = $this->getHlDataClass('hlblockID');
 
         $row = $entity_data_class::getList([
             'select' => ['ID'],
@@ -231,9 +207,6 @@ class RealtorsEvents
         }
     }
 
-    /**
-     * @throws SystemException
-     */
     private function getHlDataClass(string $optionName): string
     {
         if (!Loader::includeModule('highloadblock')) {
@@ -254,5 +227,4 @@ class RealtorsEvents
 
         return $entity->getDataClass();
     }
-
 }
