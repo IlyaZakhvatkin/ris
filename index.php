@@ -51,17 +51,7 @@ class sotkom_realtors extends CModule
     }
 
     function InstallEvents()
-    {
-        EventManager::getInstance()->registerEventHandler('main', 'OnBeforeUserRegister', $this->MODULE_ID, 'Sotkom\Realtors\Event', 'OnBeforeUserRegisterHandler');
-        EventManager::getInstance()->registerEventHandler('main', 'OnAfterUserRegister', $this->MODULE_ID,
-            'Sotkom\Realtors\Event', 'OnAfterUserRegisterHandler');
-        EventManager::getInstance()->registerEventHandler('main', 'OnUserDelete', $this->MODULE_ID,
-            'Sotkom\Realtors\Event', 'OnUserDeleteHandler');
-        EventManager::getInstance()->registerEventHandler('main', 'OnBeforeUserUpdate', $this->MODULE_ID,
-            'Sotkom\Realtors\Event', 'OnBeforeUserUpdateHandler');
-        EventManager::getInstance()->registerEventHandler('main', 'OnAfterUserUpdate', $this->MODULE_ID,
-            'Sotkom\Realtors\Event', 'OnAfterUserUpdateHandler');
-    }
+    {}
 
     function InstallHLBlock()
     {
@@ -161,7 +151,8 @@ class sotkom_realtors extends CModule
 
     function UninstallEvents()
     {
-        EventManager::getInstance()->unRegisterEventHandler('main', 'OnBeforeUserRegister', $this->MODULE_ID, 'Sotkom\Realtors\Event', 'OnBeforeUserRegisterHandler');
+        EventManager::getInstance()->unRegisterEventHandler('main', 'OnBeforeUserRegister', $this->MODULE_ID,
+            'Sotkom\Realtors\Event', 'OnBeforeUserRegisterHandler');
         EventManager::getInstance()->unRegisterEventHandler('main', 'OnAfterUserRegister', $this->MODULE_ID,
             'Sotkom\Realtors\Event', 'OnAfterUserRegisterHandler');
         EventManager::getInstance()->unRegisterEventHandler('main', 'OnUserDelete', $this->MODULE_ID,
