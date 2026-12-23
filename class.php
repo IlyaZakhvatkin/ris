@@ -9,7 +9,9 @@ use Bitrix\Main\Loader;
 use Bitrix\Main\Localization\Loc;
 use Bitrix\Main\SystemException;
 use Bitrix\Main\UserConsent\Consent;
+use CEvent;
 use CUser;
+use Gorobmen\Payment\Services\Bitrix24;
 
 class RealtorsEvents
 {
@@ -20,7 +22,7 @@ class RealtorsEvents
 
         $hlblock = HighloadBlockTable::getById(Option::get('sotkom.realtors', 'hlblockID'))->fetch();
         $entity = HighloadBlockTable::compileEntity($hlblock);
-        $entity_data_class = $entity->getDataClass();
+        $entity_data_class = $this->getHlDataClass('hlblockID');
 
         // проверяем номер карты на существование и занятость
         $arData = $entity_data_class::getList([
@@ -62,14 +64,12 @@ class RealtorsEvents
 
     public function processAfterRegister(array $userFields): void
     {
-        if ((int)$userFields['USER_ID'] <= 0) {
-            return;
-        }
+        if ((int)$userFields['USER_ID'] <= 0) return;
 
         Loader::includeModule('highloadblock');
         $hlblock = HighloadBlockTable::getById(Option::get('sotkom.realtors', 'hlblockID'))->fetch();
         $entity = HighloadBlockTable::compileEntity($hlblock);
-        $entity_data_class = $entity->getDataClass();
+        $entity_data_class = $this->getHlDataClass('realtors-office');
 
         $row = $entity_data_class::getList([
             'select' => ['ID'],
@@ -82,32 +82,21 @@ class RealtorsEvents
             ]);
         }
 
-        Consent::addByContext(
-            $userFields['UF_CONSENT_ID'],
-            $userFields['LAST_NAME'] . ' ' . $userFields['NAME'] . ' ' . $userFields['SECOND_NAME'],
-            'Регистрация',
-            [
-                'USER_ID' => $userFields['USER_ID'],
-            ]
-        );
-    }
+        if (!empty($userFields['UF_CONSENT_ID'])) {
+            $fullName = trim(implode(' ', [
+                $userFields['LAST_NAME'] ?? '',
+                $userFields['NAME'] ?? '',
+                $userFields['SECOND_NAME'] ?? '',
+            ]));
 
-    public function processUserDelete(int $userId): void
-    {
-        if ($userId <= 0) return;
-
-        Loader::includeModule('highloadblock');
-        $hlblock = HighloadBlockTable::getById(Option::get('sotkom.realtors', 'hlblockID'))->fetch();
-        $entity = HighloadBlockTable::compileEntity($hlblock);
-        $entity_data_class = $entity->getDataClass();
-
-        $row = $entity_data_class::getList([
-            'select' => ['ID'],
-            'filter' => ['UF_USER_ID' => $userId],
-        ])->fetch();
-
-        if (!empty($row['ID'])) {
-            $entity_data_class::delete($row['ID']);
+            Consent::addByContext(
+                (int)$userFields['UF_CONSENT_ID'],
+                $fullName,
+                'Регистрация',
+                [
+                    'USER_ID' => (int)$userFields['USER_ID'],
+                ]
+            );
         }
     }
 
@@ -187,7 +176,8 @@ class RealtorsEvents
 
         if (!empty($arUserPhone)) {
             throw new SystemException(
-                str_replace('#PHONE#', $arUserPhone['PERSONAL_MOBILE'], Loc::getMessage('SOTKOM_REALTORS_USED_PHONE'))
+                str_replace('#PHONE#', $arUserPhone['PERSONAL_MOBILE'],
+                Loc::getMessage('SOTKOM_REALTORS_USED_PHONE'))
             );
         }
 
@@ -202,7 +192,10 @@ class RealtorsEvents
         if ($arUser && $arUser['PERSONAL_MOBILE'] !== $arFields['PERSONAL_MOBILE']) {
             $arFields['LOGIN'] = $arFields['PERSONAL_MOBILE'];
             $arFields['PHONE_NUMBER'] = preg_replace('/[^+0-9]/', '', $arFields['PERSONAL_MOBILE']);
-            $arFields['UF_HISTORY_PHONE'] = $arUser['UF_HISTORY_PHONE'] . ',' . $arFields['PERSONAL_MOBILE'];
+            $arFields['UF_HISTORY_PHONE'] = implode(',', array_filter([
+                $arUser['UF_HISTORY_PHONE'] ?? '',
+                $arFields['PERSONAL_MOBILE'],
+            ]));
         }
 
         // проверяем email на занятость
@@ -212,9 +205,54 @@ class RealtorsEvents
         ])->fetch();
 
         if (empty($arUserEmail) && $arUser && $arUser['EMAIL'] !== $arFields['EMAIL']) {
-            $arFields['UF_HISTORY_EMAIL'] = $arUser['UF_HISTORY_EMAIL'] . ',' . $arFields['EMAIL'];
+            $arFields['UF_HISTORY_EMAIL'] = implode(',', array_filter([
+                $arUser['UF_HISTORY_EMAIL'] ?? '',
+                $arFields['EMAIL'],
+            ]));
         }
     }
 
-}
+    public function processUserDelete(int $userId): void
+    {
+        if ($userId <= 0) return;
 
+        Loader::includeModule('highloadblock');
+        $hlblock = HighloadBlockTable::getById(Option::get('sotkom.realtors', 'hlblockID'))->fetch();
+        $entity = HighloadBlockTable::compileEntity($hlblock);
+        $entity_data_class = $entity->getDataClass();
+
+        $row = $entity_data_class::getList([
+            'select' => ['ID'],
+            'filter' => ['UF_USER_ID' => $userId],
+        ])->fetch();
+
+        if (!empty($row['ID'])) {
+            $entity_data_class::delete($row['ID']);
+        }
+    }
+
+    /**
+     * @throws SystemException
+     */
+    private function getHlDataClass(string $optionName): string
+    {
+        if (!Loader::includeModule('highloadblock')) {
+            throw new SystemException('Модуль highloadblock не установлен');
+        }
+
+        $hlBlockId = (int)Option::get('sotkom.realtors', $optionName);
+        if ($hlBlockId <= 0) {
+            throw new SystemException("Не задан ID highload-блока в настройке '{$optionName}'");
+        }
+
+        $hlblock = HighloadBlockTable::getById($hlBlockId)->fetch();
+        if (empty($hlblock)) {
+            throw new SystemException("Highload-блок с ID {$hlBlockId} не найден");
+        }
+
+        $entity = HighloadBlockTable::compileEntity($hlblock);
+
+        return $entity->getDataClass();
+    }
+
+}
